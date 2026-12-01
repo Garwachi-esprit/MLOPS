@@ -1,0 +1,13 @@
+numpy
+pandas
+scikit-learn
+joblib
+prefect
+fastapi
+uvicorn
+httpx
+pytest
+black
+flake8
+pylint
+bandit

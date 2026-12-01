@@ -1,0 +1,6 @@
+venv/
+__pycache__/
+prepared/
+models/
+*.log
+.pytest_cache/
