@@ -4,3 +4,6 @@ prepared/
 models/
 *.log
 .pytest_cache/
+mlflow.db
+mlruns/
+mlartifacts/

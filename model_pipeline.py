@@ -10,12 +10,17 @@ Fonctions principales (Atelier 2) :
     load_model()     -> recharger un modèle sauvegardé
 """
 
+import inspect
+import os
 import warnings
 from pathlib import Path
 
 import joblib
+import mlflow
+import mlflow.sklearn
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
@@ -77,6 +82,37 @@ DEFAULT_RF_PARAMS = dict(
     min_samples_leaf=5,
     max_features=0.5,
 )
+
+
+# --------------------------------------------------------------------------
+# Configuration MLflow (Atelier 5)
+# --------------------------------------------------------------------------
+MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+MLFLOW_EXPERIMENT = "profils-charge-travail"
+REGISTERED_MODEL_NAME = "classifieur-profils-charge"
+
+# Noms de métriques compatibles MLflow (sans espace ni accent)
+METRIC_KEYS = {
+    "Accuracy": "accuracy",
+    "Accuracy équilibrée": "balanced_accuracy",
+    "F1 macro": "f1_macro",
+    "AUC": "auc_ovr",
+    "Rappel temps partiel": "recall_temps_partiel",
+    "Rappel normal": "recall_normal",
+    "Rappel heures sup.": "recall_heures_sup",
+}
+
+
+def setup_mlflow(experiment=MLFLOW_EXPERIMENT, tracking_uri=MLFLOW_TRACKING_URI):
+    """Configure MLflow : backend de stockage (SQLite) et nom de l'expérience."""
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(experiment)
+    print(f"[mlflow] tracking = {tracking_uri} | expérience = {experiment}")
+
+
+def _mlflow_on():
+    """True si un run MLflow est actif (les fonctions ne loguent que dans ce cas)."""
+    return mlflow.active_run() is not None
 
 
 # --------------------------------------------------------------------------
@@ -195,6 +231,17 @@ def prepare_data(data_dir="data", out_dir="prepared", save=True):
     X_train = pd.DataFrame(preprocess.transform(X_tr), columns=names, index=X_tr.index)
     X_test = pd.DataFrame(preprocess.transform(X_te), columns=names, index=X_te.index)
 
+    if _mlflow_on():
+        mlflow.log_params(
+            {
+                "n_train": len(X_train),
+                "n_test": len(X_test),
+                "n_features": X_train.shape[1],
+                "test_size": 0.20,
+                "seuils_profils": "35h / 45h",
+            }
+        )
+
     if save:
         out = Path(out_dir)
         out.mkdir(exist_ok=True)
@@ -236,6 +283,10 @@ def train_model(X_train, y_train, params=None):
     )
     model.fit(X_train, y_train)
     print(f"[train] Random Forest entraîné sur {len(X_train)} lignes")
+    if _mlflow_on():
+        mlflow.log_param("model_type", "RandomForestClassifier")
+        mlflow.log_param("class_weight", "balanced")
+        mlflow.log_params(p)
     return model
 
 
@@ -265,10 +316,44 @@ def evaluate_model(model, X_test, y_test, verbose=True):
         print(classification_report(y_test, pred, target_names=SHORT, digits=3))
         print("Matrice de confusion (lignes = réel, colonnes = prédit) :")
         print(confusion_matrix(y_test, pred))
+    if _mlflow_on():
+        _log_evaluation_to_mlflow(metrics, y_test, pred)
     return metrics
 
 
-def save_model(model, path="models/best_classifier_profils.joblib", features=None):
+def _log_evaluation_to_mlflow(metrics, y_test, pred):
+    """Logue les métriques, la matrice de confusion et le rapport dans MLflow."""
+    mlflow.log_metrics({METRIC_KEYS[k]: float(v) for k, v in metrics.items()})
+    cm = confusion_matrix(y_test, pred)
+    fig = Figure(figsize=(5.5, 4.5))
+    ax = fig.add_subplot()
+    ax.imshow(cm, cmap="Blues")
+    ax.set_xticks(range(3), SHORT)
+    ax.set_yticks(range(3), SHORT)
+    for (r, c), v in np.ndenumerate(cm):
+        ax.text(
+            c,
+            r,
+            str(v),
+            ha="center",
+            va="center",
+            color="white" if v > cm.max() / 2 else "black",
+        )
+    ax.set_xlabel("Profil prédit")
+    ax.set_ylabel("Profil réel")
+    ax.set_title("Matrice de confusion (test)")
+    fig.tight_layout()
+    mlflow.log_figure(fig, "evaluation/matrice_confusion.png")
+    report = classification_report(y_test, pred, target_names=SHORT, digits=3)
+    mlflow.log_text(report, "evaluation/classification_report.txt")
+
+
+def save_model(
+    model,
+    path="models/best_classifier_profils.joblib",
+    features=None,
+    input_example=None,
+):
     """Sauvegarde le modèle (et ses métadonnées) avec joblib."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -282,7 +367,26 @@ def save_model(model, path="models/best_classifier_profils.joblib", features=Non
         path,
     )
     print(f"[save] modèle sauvegardé : {path}")
+    if _mlflow_on():
+        log_model_to_mlflow(model, path, input_example)
     return path
+
+
+def log_model_to_mlflow(model, path, input_example=None):
+    """Enregistre le modèle dans MLflow (format sklearn + Model Registry) et ses fichiers."""
+    kwargs = {
+        "input_example": input_example,
+        "registered_model_name": REGISTERED_MODEL_NAME,
+    }
+    # MLflow >= 3.x sauvegarde avec skops : on déclare le type d'arbre (modèle créé par nous)
+    if "skops_trusted_types" in inspect.signature(mlflow.sklearn.log_model).parameters:
+        kwargs["skops_trusted_types"] = ["sklearn.tree._tree.Tree"]
+    mlflow.sklearn.log_model(model, name="model", **kwargs)
+    mlflow.log_artifact(str(path), artifact_path="joblib")
+    prep = Path("prepared/preprocessing_artifacts.joblib")
+    if prep.exists():
+        mlflow.log_artifact(str(prep), artifact_path="joblib")
+    print(f"[mlflow] modèle enregistré sous '{REGISTERED_MODEL_NAME}'")
 
 
 def load_model(path="models/best_classifier_profils.joblib"):

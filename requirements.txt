@@ -3,6 +3,7 @@ pandas
 scikit-learn
 joblib
 prefect
+matplotlib
 fastapi
 uvicorn
 httpx
@@ -11,3 +12,4 @@ black
 flake8
 pylint
 bandit
+mlflow

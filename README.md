@@ -51,3 +51,14 @@ curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" \
   -d '{"age":19,"workclass":"Private","education_num":9,"marital_status":"Never-married","occupation":"Other-service","relationship":"Own-child","race":"White","sex":"Female","income":"<=50K"}'
 ```
 Réponse : `{"profil": 0, "libelle": "temps partiel (<35 h)", "probabilites": {...}}`
+
+## Atelier 5 - MLflow
+```bash
+python pipeline_prefect.py --flow all          # pipeline complet, suivi dans MLflow
+python pipeline_prefect.py --flow experiences  # compare 3 configurations
+python pipeline_prefect.py --flow mlflow       # interface : http://127.0.0.1:5000
+```
+- Suivi : paramètres (`mlflow.log_param`), métriques (`mlflow.log_metric`), matrice de confusion et rapport (artefacts)
+- Modèles : `mlflow.sklearn.log_model`, enregistrés dans le Model Registry sous `classifieur-profils-charge`
+- Backend : SQLite (`sqlite:///mlflow.db`)
+- Si le port 8000 est occupé : `API_PORT=8001 python pipeline_prefect.py --flow api`

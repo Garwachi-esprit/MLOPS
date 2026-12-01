@@ -6,21 +6,27 @@ Flows disponibles :
     python pipeline_prefect.py --flow evaluate   # chargement + évaluation
     python pipeline_prefect.py --flow all        # code + données + modèle + évaluation
     python pipeline_prefect.py --flow api        # lance l'API FastAPI (Atelier 4)
+    python pipeline_prefect.py --flow experiences  # compare 3 configurations (Atelier 5)
+    python pipeline_prefect.py --flow mlflow     # lance l'interface MLflow (Atelier 5)
 """
 
 import argparse
+import os
 
 # subprocess n'exécute que des commandes fixes, sans entrée utilisateur
 import subprocess  # nosec B404
 import sys
 
+import mlflow
 from prefect import flow, task
 
 from model_pipeline import (
+    MLFLOW_TRACKING_URI,
     evaluate_model,
     load_model,
     prepare_data,
     save_model,
+    setup_mlflow,
     train_model,
 )
 
@@ -100,15 +106,18 @@ def prepare_task():
 
 
 @task(name="entrainer-modele")
-def train_task(X_train, y_train):
-    """Entraîner le modèle (train_model)."""
-    return train_model(X_train, y_train)
+def train_task(X_train, y_train, params=None):
+    """Entraîner le modèle (train_model) ; les hyperparamètres sont logués dans MLflow."""
+    return train_model(X_train, y_train, params=params)
 
 
 @task(name="sauvegarder-modele")
-def save_task(model, features):
-    """Sauvegarder le modèle (save_model)."""
-    return str(save_model(model, MODEL_PATH, features=features))
+def save_task(model, X_train):
+    """Sauvegarder le modèle (save_model) et l'enregistrer dans MLflow."""
+    path = save_model(
+        model, MODEL_PATH, features=X_train.columns, input_example=X_train.head(3)
+    )
+    return str(path)
 
 
 @task(name="charger-modele")
@@ -142,6 +151,26 @@ def run_api_task(host="0.0.0.0", port=8000):  # nosec B104
     subprocess.run(_run_api, check=False)  # nosec B603
 
 
+@task(name="lancer-mlflow-ui")
+# 0.0.0.0 : interface accessible depuis Windows (navigateur) en TP
+def run_mlflow_ui_task(host="0.0.0.0", port=5000):  # nosec B104
+    """Démarrer l'interface MLflow avec le backend SQLite (Atelier 5)."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "mlflow",
+        "ui",
+        "--backend-store-uri",
+        MLFLOW_TRACKING_URI,
+        "--host",
+        host,
+        "--port",
+        str(port),
+    ]
+    print(f"Interface MLflow sur http://127.0.0.1:{port} (Ctrl+C pour arrêter)")
+    subprocess.run(cmd, check=False)  # nosec B603
+
+
 # --------------------------------------------------------------------------
 # Flows
 # --------------------------------------------------------------------------
@@ -158,9 +187,12 @@ def code_flow():
 @flow(name="train", log_prints=True)
 def train_flow():
     """Flow train : préparation des données + entraînement + sauvegarde."""
-    X_train, _, y_train, _ = prepare_task()
-    model = train_task(X_train, y_train)
-    save_task(model, list(X_train.columns))
+    setup_mlflow()
+    with mlflow.start_run(run_name="train"):
+        mlflow.set_tag("flow", "train")
+        X_train, _, y_train, _ = prepare_task()
+        model = train_task(X_train, y_train)
+        save_task(model, X_train)
 
 
 @flow(name="evaluate", log_prints=True)
@@ -168,9 +200,12 @@ def evaluate_flow():
     """Flow evaluate : chargement du modèle + évaluation."""
     from model_pipeline import load_prepared  # pylint: disable=import-outside-toplevel
 
-    _, X_test, _, y_test = load_prepared("prepared")
-    model = load_task()
-    return evaluate_task(model, X_test, y_test)
+    setup_mlflow()
+    with mlflow.start_run(run_name="evaluate"):
+        mlflow.set_tag("flow", "evaluate")
+        _, X_test, _, y_test = load_prepared("prepared")
+        model = load_task()
+        return evaluate_task(model, X_test, y_test)
 
 
 @flow(name="all", log_prints=True)
@@ -181,16 +216,61 @@ def all_flow():
     check_quality()
     check_security()
     run_tests()
+    setup_mlflow()
+    with mlflow.start_run(run_name="all"):
+        mlflow.set_tag("flow", "all")
+        X_train, X_test, y_train, y_test = prepare_task()
+        model = train_task(X_train, y_train)
+        save_task(model, X_train)
+        return evaluate_task(model, X_test, y_test)
+
+
+# Configurations comparées dans MLflow (flow experiences)
+EXPERIENCES = {
+    "rf-100-arbres-prof8": {
+        "n_estimators": 100,
+        "max_depth": 8,
+        "min_samples_leaf": 10,
+    },
+    "rf-200-arbres-prof12": {
+        "n_estimators": 200,
+        "max_depth": 12,
+        "min_samples_leaf": 5,
+    },
+    "rf-300-arbres-prof16": {
+        "n_estimators": 300,
+        "max_depth": 16,
+        "min_samples_leaf": 3,
+    },
+}
+
+
+@flow(name="experiences", log_prints=True)
+def experiences_flow():
+    """Flow experiences : un run MLflow par configuration, pour comparer dans l'UI."""
+    setup_mlflow()
     X_train, X_test, y_train, y_test = prepare_task()
-    model = train_task(X_train, y_train)
-    save_task(model, list(X_train.columns))
-    return evaluate_task(model, X_test, y_test)
+    results = {}
+    for name, params in EXPERIENCES.items():
+        with mlflow.start_run(run_name=name):
+            mlflow.set_tag("flow", "experiences")
+            model = train_task(X_train, y_train, params)
+            save_task(model, X_train)
+            results[name] = evaluate_task(model, X_test, y_test)["F1 macro"]
+    print("F1 macro par configuration :", results)
+    return results
 
 
 @flow(name="api", log_prints=True)
 def api_flow():
-    """Flow api : lance le service REST FastAPI."""
-    run_api_task()
+    """Flow api : lance le service REST FastAPI (port 8000, ou API_PORT si défini)."""
+    run_api_task(port=int(os.getenv("API_PORT", "8000")))
+
+
+@flow(name="mlflow", log_prints=True)
+def mlflow_ui_flow():
+    """Flow mlflow : lance l'interface web MLflow."""
+    run_mlflow_ui_task()
 
 
 FLOWS = {
@@ -200,6 +280,8 @@ FLOWS = {
     "evaluate": evaluate_flow,
     "all": all_flow,
     "api": api_flow,
+    "experiences": experiences_flow,
+    "mlflow": mlflow_ui_flow,
 }
 
 
