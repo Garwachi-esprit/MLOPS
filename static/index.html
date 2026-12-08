@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Profil de charge de travail</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --ink: #1b1f24; --muted: #5b6470; --line: #dde1e6;
+    --accent: #2f6fdb; --accent-soft: #e6eefc;
+    --c0: #2f9e77; --c1: #6b7a8f; --c2: #d9822b; --err: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121417; --card: #1b1e23; --ink: #e8eaed; --muted: #9aa3ad; --line: #2c3138;
+            --accent: #6a9cf0; --accent-soft: #1f2a3d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 16px 48px; }
+  header h1 { font-size: 24px; margin: 0 0 4px; }
+  header p { margin: 0 0 24px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .card h2 { font-size: 15px; margin: 0 0 14px; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .presets button { border: 1px solid var(--line); background: transparent; color: var(--ink);
+                    padding: 6px 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 13px; }
+  .presets button:hover { border-color: var(--accent); color: var(--accent); }
+  form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  input, select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+                  border-radius: 8px; padding: 8px 10px; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .full { grid-column: 1 / -1; }
+  .submit { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 10px 14px;
+            font: inherit; font-weight: 600; cursor: pointer; }
+  .submit:disabled { opacity: .6; cursor: wait; }
+  .verdict { font-size: 22px; font-weight: 700; margin: 4px 0 16px; }
+  .bar { margin-bottom: 12px; }
+  .bar .row { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+  .track { height: 10px; background: var(--accent-soft); border-radius: 999px; overflow: hidden; }
+  .fill { height: 100%; border-radius: 999px; width: 0; transition: width .4s ease; }
+  .placeholder, .meta { color: var(--muted); font-size: 13px; }
+  .error { color: var(--err); font-size: 14px; }
+  footer { margin-top: 20px; font-size: 13px; color: var(--muted); }
+  footer a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Profil de charge de travail</h1>
+    <p>Renseignez une personne : le modèle prédit si elle travaille à temps partiel (&lt;35 h), normalement (35-45 h) ou en heures sup. (&gt;45 h).</p>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Personne</h2>
+      <div class="presets" aria-label="Exemples">
+        <button type="button" data-preset="cadre">Cadre indépendant, 45 ans</button>
+        <button type="button" data-preset="etudiant">Étudiante, 19 ans</button>
+        <button type="button" data-preset="artisan">Artisan marié, 38 ans</button>
+      </div>
+      <form id="form">
+        <label>Âge <input name="age" type="number" min="17" max="100" value="38" required></label>
+        <label>Sexe
+          <select name="sex"><option value="Male">Homme</option><option value="Female">Femme</option></select>
+        </label>
+        <label>Niveau d'études (1-16) <input name="education_num" type="number" min="1" max="16" value="10" required></label>
+        <label>Revenu annuel
+          <select name="income"><option value="<=50K">≤ 50K $</option><option value=">50K">&gt; 50K $</option></select>
+        </label>
+        <label>Statut professionnel
+          <select name="workclass">
+            <option>Private</option><option>Self-emp-not-inc</option><option>Self-emp-inc</option>
+            <option>Local-gov</option><option>State-gov</option><option>Federal-gov</option>
+            <option value="">Inconnu</option>
+          </select>
+        </label>
+        <label>Métier
+          <select name="occupation">
+            <option>Craft-repair</option><option>Exec-managerial</option><option>Prof-specialty</option>
+            <option>Sales</option><option>Adm-clerical</option><option>Other-service</option>
+            <option>Machine-op-inspct</option><option>Transport-moving</option><option>Handlers-cleaners</option>
+            <option>Farming-fishing</option><option>Tech-support</option><option>Protective-serv</option>
+            <option value="">Inconnu</option>
+          </select>
+        </label>
+        <label>Situation familiale
+          <select name="marital_status">
+            <option>Married-civ-spouse</option><option>Never-married</option><option>Divorced</option>
+            <option>Separated</option><option>Widowed</option>
+          </select>
+        </label>
+        <label>Rôle dans le foyer
+          <select name="relationship">
+            <option>Husband</option><option>Wife</option><option>Own-child</option>
+            <option>Not-in-family</option><option>Unmarried</option><option>Other-relative</option>
+          </select>
+        </label>
+        <label>Plus-values ($) <input name="capital_gain" type="number" min="0" value="0"></label>
+        <label>Moins-values ($) <input name="capital_loss" type="number" min="0" value="0"></label>
+        <label>Origine
+          <select name="race"><option>White</option><option>Black</option><option>Asian-Pac-Islander</option>
+            <option>Amer-Indian-Eskimo</option><option>Other</option></select>
+        </label>
+        <label>Pays
+          <select name="native_country"><option>United-States</option><option>Mexico</option>
+            <option>Philippines</option><option>Germany</option><option>Canada</option><option>India</option>
+            <option value="">Autre / inconnu</option></select>
+        </label>
+        <button class="submit full" id="go" type="submit">Prédire le profil</button>
+      </form>
+    </section>
+
+    <section class="card" aria-live="polite">
+      <h2>Résultat</h2>
+      <div id="result"><p class="placeholder">Choisissez un exemple ou remplissez le formulaire, puis cliquez sur « Prédire le profil ».</p></div>
+      <p class="meta" id="meta"></p>
+    </section>
+  </div>
+
+  <footer>API REST : <a href="/docs">/docs (Swagger)</a> · état : <a href="/health">/health</a></footer>
+</main>
+
+<script>
+  const presets = {
+    cadre: { age: 45, sex: "Male", education_num: 13, income: ">50K", workclass: "Self-emp-not-inc",
+             occupation: "Exec-managerial", marital_status: "Married-civ-spouse", relationship: "Husband",
+             capital_gain: 0, capital_loss: 0, race: "White", native_country: "United-States" },
+    etudiant: { age: 19, sex: "Female", education_num: 9, income: "<=50K", workclass: "Private",
+                occupation: "Other-service", marital_status: "Never-married", relationship: "Own-child",
+                capital_gain: 0, capital_loss: 0, race: "White", native_country: "United-States" },
+    artisan: { age: 38, sex: "Male", education_num: 10, income: "<=50K", workclass: "Private",
+               occupation: "Craft-repair", marital_status: "Married-civ-spouse", relationship: "Husband",
+               capital_gain: 0, capital_loss: 0, race: "White", native_country: "United-States" }
+  };
+  const form = document.getElementById("form");
+  const colors = { "temps partiel": "var(--c0)", "normal": "var(--c1)", "heures sup.": "var(--c2)" };
+
+  function fill(p) { for (const [k, v] of Object.entries(p)) { if (form.elements[k]) form.elements[k].value = v; } }
+  document.querySelectorAll("[data-preset]").forEach(b =>
+    b.addEventListener("click", () => { fill(presets[b.dataset.preset]); form.requestSubmit(); }));
+
+  function payload() {
+    const d = Object.fromEntries(new FormData(form));
+    for (const k of ["age", "education_num", "capital_gain", "capital_loss"]) d[k] = Number(d[k] || 0);
+    for (const k of ["workclass", "occupation", "native_country"]) if (d[k] === "") d[k] = null;
+    return d;
+  }
+
+  function render(r) {
+    const bars = Object.entries(r.probabilites).map(([name, p]) => `
+      <div class="bar"><div class="row"><span>${name}</span><strong>${(p * 100).toFixed(1)} %</strong></div>
+      <div class="track"><div class="fill" style="background:${colors[name]}" data-w="${p * 100}"></div></div></div>`).join("");
+    document.getElementById("result").innerHTML = `<div class="verdict">${r.libelle}</div>${bars}`;
+    requestAnimationFrame(() => document.querySelectorAll(".fill").forEach(f => f.style.width = f.dataset.w + "%"));
+  }
+
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    const go = document.getElementById("go");
+    go.disabled = true;
+    try {
+      const res = await fetch("/predict", { method: "POST", headers: { "Content-Type": "application/json" },
+                                            body: JSON.stringify(payload()) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Données invalides");
+      render(data);
+    } catch (err) {
+      document.getElementById("result").innerHTML = `<p class="error">${err.message}</p>`;
+    } finally { go.disabled = false; }
+  });
+
+  fetch("/health").then(r => r.json()).then(h => {
+    const m = h.modele || {};
+    document.getElementById("meta").textContent = m.source === "mlflow"
+      ? `Modèle MLflow « ${m.name} » version ${m.version} (F1 macro ${m.f1_macro ?? "?"})`
+      : `Modèle chargé depuis ${m.source || "?"}`;
+  }).catch(() => {});
+</script>
+</body>
+</html>

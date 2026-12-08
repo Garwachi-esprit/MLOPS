@@ -8,10 +8,16 @@ Flows disponibles :
     python pipeline_prefect.py --flow api        # lance l'API FastAPI (Atelier 4)
     python pipeline_prefect.py --flow experiences  # compare 3 configurations (Atelier 5)
     python pipeline_prefect.py --flow mlflow     # lance l'interface MLflow (Atelier 5)
+    python pipeline_prefect.py --flow cd         # CD Docker (Atelier 6)
 """
 
 import argparse
+import json
 import os
+import shutil
+import time
+import urllib.request
+from pathlib import Path
 
 # subprocess n'exécute que des commandes fixes, sans entrée utilisateur
 import subprocess  # nosec B404
@@ -22,6 +28,7 @@ from prefect import flow, task
 
 from model_pipeline import (
     MLFLOW_TRACKING_URI,
+    REGISTERED_MODEL_NAME,
     evaluate_model,
     load_model,
     prepare_data,
@@ -32,7 +39,7 @@ from model_pipeline import (
 
 MODEL_PATH = "models/best_classifier_profils.joblib"
 # Les étapes qualité/sécurité ne visent QUE les fichiers du projet
-CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
+CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py", "serving.py"]
 
 
 def _run(cmd):
@@ -172,6 +179,119 @@ def run_mlflow_ui_task(host="0.0.0.0", port=5000):  # nosec B104
 
 
 # --------------------------------------------------------------------------
+# Tasks Docker (Atelier 6)
+# --------------------------------------------------------------------------
+DOCKER_IMAGE = os.getenv("DOCKER_IMAGE", "mohamed_aziz_garwachi_4dasi9_mlops")
+DOCKER_TAG = os.getenv("DOCKER_TAG", "latest")
+DOCKERHUB_USER = os.getenv("DOCKERHUB_USER", "garwachi")
+DOCKER_CONTAINER = "profils-api"
+DOCKER_PORT = int(os.getenv("DOCKER_PORT", "8080"))  # port de l'hôte -> 8000 du conteneur
+ARTIFACTS_DIR = Path("artifacts")
+EXEMPLE = {
+    "age": 19, "workclass": "Private", "education_num": 9,
+    "marital_status": "Never-married", "occupation": "Other-service",
+    "relationship": "Own-child", "race": "White", "sex": "Female",
+}
+
+
+@task(name="exporter-artefacts-mlflow")
+def export_mlflow_artifacts_task():
+    """Récupère dans MLflow la meilleure version du modèle enregistré + son préprocesseur."""
+    from mlflow import MlflowClient  # pylint: disable=import-outside-toplevel
+    from mlflow.artifacts import download_artifacts  # pylint: disable=import-outside-toplevel
+
+    mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+    client = MlflowClient()
+    versions = client.search_model_versions(f"name='{REGISTERED_MODEL_NAME}'")
+    if not versions:
+        raise RuntimeError("Aucun modèle enregistré : lancez d'abord --flow all")
+
+    def score(version):
+        metrics = client.get_run(version.run_id).data.metrics
+        return (metrics.get("f1_macro", -1.0), int(version.version))
+
+    best = max(versions, key=score)
+    f1 = client.get_run(best.run_id).data.metrics.get("f1_macro")
+    if ARTIFACTS_DIR.exists():
+        shutil.rmtree(ARTIFACTS_DIR)
+    ARTIFACTS_DIR.mkdir()
+    download_artifacts(
+        artifact_uri=f"models:/{REGISTERED_MODEL_NAME}/{best.version}",
+        dst_path=str(ARTIFACTS_DIR / "mlflow_model"),
+    )
+    prep = download_artifacts(
+        run_id=best.run_id,
+        artifact_path="joblib/preprocessing_artifacts.joblib",
+        dst_path=str(ARTIFACTS_DIR / "tmp"),
+    )
+    shutil.move(prep, ARTIFACTS_DIR / "preprocessing_artifacts.joblib")
+    shutil.rmtree(ARTIFACTS_DIR / "tmp")
+    info = {"name": REGISTERED_MODEL_NAME, "version": best.version,
+            "run_id": best.run_id, "f1_macro": round(f1, 4) if f1 else None}
+    (ARTIFACTS_DIR / "model_info.json").write_text(json.dumps(info, indent=2))
+    print(f"Modèle MLflow exporté : {info}")
+    return info
+
+
+@task(name="construire-image-docker")
+def docker_build_task():
+    """Construit l'image Docker de l'API (docker build)."""
+    image = f"{DOCKER_IMAGE}:{DOCKER_TAG}"
+    if _run(["docker", "build", "-t", image, "."]) != 0:
+        raise RuntimeError("Échec de docker build")
+    _run(["docker", "images", DOCKER_IMAGE])
+    return image
+
+
+@task(name="lancer-conteneur")
+def docker_run_task(image):
+    """Lance le conteneur de l'API (docker run), en remplaçant l'ancien s'il existe."""
+    _run(["docker", "rm", "-f", DOCKER_CONTAINER])
+    cmd = ["docker", "run", "-d", "--name", DOCKER_CONTAINER,
+           "-p", f"{DOCKER_PORT}:8000", image]
+    if _run(cmd) != 0:
+        raise RuntimeError("Échec de docker run")
+    _run(["docker", "ps", "--filter", f"name={DOCKER_CONTAINER}"])
+
+
+@task(name="tester-conteneur")
+def docker_test_task():
+    """Vérifie que l'API du conteneur répond (/health puis /predict)."""
+    base = f"http://127.0.0.1:{DOCKER_PORT}"
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen(f"{base}/health", timeout=3) as resp:  # nosec B310
+                print("GET /health ->", resp.read().decode())
+                break
+        except OSError:
+            time.sleep(2)
+    else:
+        raise RuntimeError("Le conteneur ne répond pas sur /health")
+    req = urllib.request.Request(
+        f"{base}/predict", data=json.dumps(EXEMPLE).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:  # nosec B310
+        result = json.loads(resp.read())
+    print("POST /predict ->", result)
+    return result
+
+
+@task(name="publier-image-dockerhub")
+def docker_push_task(image):
+    """Tague l'image puis la pousse sur Docker Hub (nécessite 'docker login')."""
+    remote = f"{DOCKERHUB_USER}/{image}"
+    _run(["docker", "tag", image, remote])
+    for attempt in (1, 2, 3):  # une couche volumineuse peut expirer sur une connexion lente
+        if _run(["docker", "push", remote]) == 0:
+            break
+        print(f"docker push : tentative {attempt}/3 échouée")
+    else:
+        raise RuntimeError("Échec de docker push : vérifiez la connexion et 'docker login'")
+    print(f"Image publiée : https://hub.docker.com/r/{DOCKERHUB_USER}/{DOCKER_IMAGE}")
+    return remote
+
+
+# --------------------------------------------------------------------------
 # Flows
 # --------------------------------------------------------------------------
 @flow(name="code", log_prints=True)
@@ -267,6 +387,17 @@ def api_flow():
     run_api_task(port=int(os.getenv("API_PORT", "8000")))
 
 
+@flow(name="cd", log_prints=True)
+def cd_flow(push=True):
+    """Flow CD : artefacts MLflow -> image Docker -> conteneur -> test -> Docker Hub."""
+    export_mlflow_artifacts_task()
+    image = docker_build_task()
+    docker_run_task(image)
+    docker_test_task()
+    if push:
+        docker_push_task(image)
+
+
 @flow(name="mlflow", log_prints=True)
 def mlflow_ui_flow():
     """Flow mlflow : lance l'interface web MLflow."""
@@ -282,6 +413,7 @@ FLOWS = {
     "api": api_flow,
     "experiences": experiences_flow,
     "mlflow": mlflow_ui_flow,
+    "cd": cd_flow,
 }
 
 
@@ -290,4 +422,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--flow", required=True, choices=list(FLOWS), help="flow à exécuter"
     )
-    FLOWS[parser.parse_args().flow]()
+    parser.add_argument("--no-push", action="store_true",
+                        help="flow cd : ne pas pousser l'image sur Docker Hub")
+    args = parser.parse_args()
+    if args.flow == "cd":
+        cd_flow(push=not args.no_push)
+    else:
+        FLOWS[args.flow]()

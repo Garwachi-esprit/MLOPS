@@ -1,0 +1,17 @@
+# Image MLflow (Excellence - Atelier 6) : serveur de suivi + registre de modèles
+FROM python:3.14-slim
+
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+RUN pip install mlflow==3.18.0
+
+WORKDIR /mlflow
+VOLUME ["/mlflow"]
+EXPOSE 5000
+
+# Métriques et registre dans SQLite, modèles/artefacts dans /mlflow/artifacts (volume)
+CMD ["mlflow", "server", \
+     "--backend-store-uri", "sqlite:////mlflow/mlflow.db", \
+     "--artifacts-destination", "/mlflow/artifacts", \
+     "--serve-artifacts", \
+     "--host", "0.0.0.0", "--port", "5000", \
+     "--allowed-hosts", "*"]

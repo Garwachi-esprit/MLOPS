@@ -1,0 +1,7 @@
+# Liste blanche : seuls les fichiers utiles à l'image sont envoyés au build
+*
+!requirements-docker.txt
+!serving.py
+!app.py
+!static/
+!artifacts/

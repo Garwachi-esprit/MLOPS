@@ -1,0 +1,24 @@
+# Lance l'API et le serveur MLflow ensemble : docker compose up -d
+services:
+  api:
+    build: .
+    image: garwachi/mohamed_aziz_garwachi_4dasi9_mlops:latest
+    container_name: profils-api
+    ports:
+      - "8080:8000"   # interface web : http://localhost:8080/ui  |  Swagger : /docs
+    restart: unless-stopped
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    image: garwachi/mohamed_aziz_garwachi_4dasi9_mlflow:latest
+    container_name: profils-mlflow
+    ports:
+      - "5001:5000"   # interface MLflow : http://localhost:5001
+    volumes:
+      - mlflow-data:/mlflow
+    restart: unless-stopped
+
+volumes:
+  mlflow-data:

@@ -37,6 +37,8 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
+from serving import BINS, LABELS, SHORT, engineer_features, predict_records
+
 warnings.filterwarnings("ignore")
 
 # --------------------------------------------------------------------------
@@ -62,9 +64,7 @@ COLUMNS = [
     "income",
 ]
 
-BINS = [0, 34, 45, 100]  # (0-34] (34-45] (45-100]
-LABELS = ["temps partiel (<35 h)", "normal (35-45 h)", "heures sup. (>45 h)"]
-SHORT = ["temps partiel", "normal", "heures sup."]
+# BINS, LABELS, SHORT et l'ingénierie des variables sont partagés avec l'API (serving.py)
 
 NUM_STD = ["age", "education-num"]
 NUM_LOG = ["capital-gain", "capital-loss"]
@@ -136,18 +136,8 @@ def _clean_and_engineer(df):
 
 
 def _engineer_features(df):
-    """Crée sex_male, is_us, has_capital_gain/loss, income_high (sans apprentissage)."""
-    df = df.copy()
-    df["sex_male"] = (df["sex"] == "Male").astype(int)
-    df["is_us"] = np.where(
-        df["native-country"].isna(),
-        np.nan,
-        (df["native-country"] == "United-States").astype(float),
-    )
-    df["has_capital_gain"] = (df["capital-gain"] > 0).astype(int)
-    df["has_capital_loss"] = (df["capital-loss"] > 0).astype(int)
-    df["income_high"] = (df["income"] == ">50K").astype(int)
-    return df.drop(columns=["sex", "native-country", "income"])
+    """Crée sex_male, is_us, has_capital_gain/loss, income_high (voir serving.py)."""
+    return engineer_features(df)
 
 
 def _build_preprocessor():
@@ -407,10 +397,7 @@ def predict_profile(
     """Prédit le profil de charge de travail de nouvelles personnes.
 
     Args:
-        records: liste de dicts avec les colonnes brutes du jeu Adult
-            (age, workclass, education-num, marital-status, occupation,
-            relationship, race, sex, capital-gain, capital-loss,
-            native-country, income).
+        records: liste de dicts avec les colonnes brutes du jeu Adult.
         model_path: modèle sauvegardé par save_model().
         preprocess_path: préprocesseur sauvegardé par prepare_data().
 
@@ -418,19 +405,4 @@ def predict_profile(
         Liste de dicts : profil (0/1/2), libellé et probabilités par profil.
     """
     model = joblib.load(model_path)["model"]
-    preprocess = joblib.load(preprocess_path)
-    raw = pd.DataFrame(records).replace({"?": np.nan, "": np.nan})
-    features = _engineer_features(raw)
-    X = pd.DataFrame(
-        preprocess.transform(features), columns=preprocess.get_feature_names_out()
-    )
-    preds = model.predict(X)
-    probas = model.predict_proba(X)
-    return [
-        {
-            "profil": int(p),
-            "libelle": LABELS[int(p)],
-            "probabilites": {SHORT[k]: round(float(pr[k]), 4) for k in range(3)},
-        }
-        for p, pr in zip(preds, probas)
-    ]
+    return predict_records(records, model, joblib.load(preprocess_path))

@@ -1,32 +1,47 @@
-"""app.py - Exposition de la fonction predict via FastAPI (Atelier 4).
+"""app.py - Exposition de la prédiction via FastAPI (Ateliers 4 et 6).
 
-Lancement :  uvicorn app:app --reload --host 0.0.0.0 --port 8000
-Docs      :  http://127.0.0.1:8000/docs
+Lancement local :  uvicorn app:app --reload --host 0.0.0.0 --port 8000
+Dans Docker     :  le modèle MLflow exporté est lu depuis artifacts/mlflow_model
+Docs            :  http://127.0.0.1:8000/docs   |   Interface web : /ui
 """
 
+import os
 from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from model_pipeline import (
-    load_prepared,
-    predict_profile,
-    save_model,
-    train_model,
-    evaluate_model,
-)
+from serving import load_artifacts, predict_records
 
+# Artefacts MLflow (exportés par le flow Prefect 'cd') ; repli sur le joblib local
+MLFLOW_MODEL_DIR = os.getenv("MLFLOW_MODEL_DIR", "artifacts/mlflow_model")
+PREPROCESS_PATH = os.getenv("PREPROCESS_PATH", "artifacts/preprocessing_artifacts.joblib")
 MODEL_PATH = "models/best_classifier_profils.joblib"
-PREPROCESS_PATH = "prepared/preprocessing_artifacts.joblib"
+LOCAL_PREPROCESS_PATH = "prepared/preprocessing_artifacts.joblib"
+STATIC_DIR = Path(__file__).parent / "static"
 
 app = FastAPI(
     title="API - Profil de charge de travail",
     description="Prédit le profil hebdomadaire d'une personne : "
     "temps partiel (<35 h), normal (35-45 h) ou heures sup. (>45 h).",
-    version="1.0",
+    version="2.0",
 )
+
+_STATE = {}
+
+
+def get_model():
+    """Charge le modèle une seule fois (artefacts MLflow en priorité)."""
+    if "model" not in _STATE:
+        preprocess = (
+            PREPROCESS_PATH if Path(PREPROCESS_PATH).exists() else LOCAL_PREPROCESS_PATH
+        )
+        _STATE["model"], _STATE["preprocess"], _STATE["info"] = load_artifacts(
+            MLFLOW_MODEL_DIR, preprocess, fallback_model_path=MODEL_PATH
+        )
+    return _STATE["model"], _STATE["preprocess"], _STATE["info"]
 
 
 class Personne(BaseModel):
@@ -93,26 +108,41 @@ class RetrainParams(BaseModel):
     min_samples_leaf: int = Field(5, ge=1, le=100)
 
 
-@app.get("/")
+@app.get("/", include_in_schema=False)
 def accueil():
-    """Vérifie que l'API fonctionne."""
-    return {
-        "message": "API profils de charge de travail - voir /docs",
-        "modele_disponible": Path(MODEL_PATH).exists(),
-    }
+    """Redirige vers l'interface web."""
+    return RedirectResponse("/ui")
+
+
+@app.get("/ui", include_in_schema=False)
+def interface_web():
+    """Interface web pour tester la prédiction (Excellence - Atelier 6)."""
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/health")
+def health():
+    """État du service et origine du modèle chargé."""
+    try:
+        _, _, info = get_model()
+        return {"status": "ok", "modele": info}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/predict")
 def predict(personne: Personne):
     """Prédit le profil de charge de travail d'une personne."""
-    if not Path(MODEL_PATH).exists() or not Path(PREPROCESS_PATH).exists():
+    try:
+        model, preprocess, _ = get_model()
+    except FileNotFoundError as exc:
         raise HTTPException(
             status_code=503,
             detail="Modèle introuvable : lancez d'abord "
             "'python pipeline_prefect.py --flow train'.",
-        )
+        ) from exc
     try:
-        return predict_profile([personne.to_raw()], MODEL_PATH, PREPROCESS_PATH)[0]
+        return predict_records([personne.to_raw()], model, preprocess)[0]
     except Exception as exc:  # erreur claire renvoyée au client
         raise HTTPException(
             status_code=400, detail=f"Prédiction impossible : {exc}"
@@ -121,7 +151,14 @@ def predict(personne: Personne):
 
 @app.post("/retrain")
 def retrain(params: RetrainParams):
-    """(Perspective) Réentraîne le modèle avec de nouveaux hyperparamètres."""
+    """(Perspective) Réentraîne le modèle (hors Docker : nécessite le code d'entraînement)."""
+    try:
+        # pylint: disable=import-outside-toplevel
+        from model_pipeline import evaluate_model, load_prepared, save_model, train_model
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=501, detail="Réentraînement indisponible dans cette image."
+        ) from exc
     try:
         X_train, X_test, y_train, y_test = load_prepared("prepared")
     except FileNotFoundError as exc:
@@ -130,6 +167,7 @@ def retrain(params: RetrainParams):
         ) from exc
     model = train_model(X_train, y_train, params=params.model_dump())
     save_model(model, MODEL_PATH, features=X_train.columns)
+    _STATE.clear()
     metrics = evaluate_model(model, X_test, y_test, verbose=False)
     return {
         "message": "Modèle réentraîné et sauvegardé",

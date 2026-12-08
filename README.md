@@ -62,3 +62,30 @@ python pipeline_prefect.py --flow mlflow       # interface : http://127.0.0.1:50
 - Modèles : `mlflow.sklearn.log_model`, enregistrés dans le Model Registry sous `classifieur-profils-charge`
 - Backend : SQLite (`sqlite:///mlflow.db`)
 - Si le port 8000 est occupé : `API_PORT=8001 python pipeline_prefect.py --flow api`
+
+## Atelier 6 - Docker
+Image : `mohamed_aziz_garwachi_4dasi9_mlops` · Docker Hub : [garwachi/mohamed_aziz_garwachi_4dasi9_mlops](https://hub.docker.com/r/garwachi/mohamed_aziz_garwachi_4dasi9_mlops)
+
+| Fichier | Rôle |
+|---|---|
+| `Dockerfile` | image de l'API (python:3.14-slim, utilisateur non-root, healthcheck) |
+| `requirements-docker.txt` | dépendances de l'image seulement (sans Prefect ni entraînement) |
+| `.dockerignore` | liste blanche : seuls le code de l'API, `static/` et `artifacts/` entrent dans l'image |
+| `serving.py` | fonctions légères de prédiction (partagées avec `model_pipeline.py`) |
+| `static/index.html` | interface web de test (`/ui`) |
+| `Dockerfile.mlflow`, `docker-compose.yml` | image MLflow (suivi + registre) et lancement API + MLflow |
+
+```bash
+# CD complet avec Prefect : artefacts MLflow -> build -> run -> test -> push
+docker login -u garwachi
+python pipeline_prefect.py --flow cd            # --no-push pour ne pas publier
+
+# Commandes manuelles équivalentes
+docker build -t mohamed_aziz_garwachi_4dasi9_mlops .
+docker run -d --name profils-api -p 8080:8000 mohamed_aziz_garwachi_4dasi9_mlops
+docker tag mohamed_aziz_garwachi_4dasi9_mlops garwachi/mohamed_aziz_garwachi_4dasi9_mlops
+docker push garwachi/mohamed_aziz_garwachi_4dasi9_mlops
+
+# API + MLflow conteneurisés
+docker compose up -d       # API : http://localhost:8080/ui  ·  MLflow : http://localhost:5001
+```
